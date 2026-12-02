@@ -1,0 +1,1 @@
+{"root":["./src/app.tsx","./src/main.tsx","./src/components/common.tsx","./src/components/marketchart.tsx","./src/components/chartcontroller.ts","./src/components/chartdata.ts","./src/hooks/usefeed.ts","./src/pages/models.tsx","./src/pages/research.tsx","./src/pages/settings.tsx","./src/services/api.ts","./src/types/index.ts","./vite.config.ts"],"version":"5.8.3"}

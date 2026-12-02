@@ -1,0 +1,17 @@
+.venv/
+.tmp/
+__pycache__/
+.pytest_cache/
+.env
+node_modules/
+dist/
+*.db
+*.db-shm
+*.db-wal
+models/*
+!models/.gitkeep
+datasets/*
+!datasets/.gitkeep
+logs/*
+!logs/.gitkeep
+*.joblib

@@ -1,0 +1,33 @@
+import {useEffect, useState} from 'react'
+import {BrainCircuit, Play} from 'lucide-react'
+import {api} from '../services/api'
+import {Panel, Empty, percent, number, title, date} from '../components/Common'
+import type {Job, ModelMetadata} from '../types'
+
+export default function Models({symbol, interval, notify}: {symbol: string; interval: string; notify: (s: string, error?: boolean) => void}) {
+  const [model, setModel] = useState<ModelMetadata | null>(null), [horizon, setHorizon] = useState(5), [threshold, setThreshold] = useState(.004), [job, setJob] = useState<Job | null>(null), [selected, setSelected] = useState('')
+  const load = () => api<{available: boolean; metadata: ModelMetadata}> (`/models/evaluation?symbol=${symbol}&interval=${interval}`).then(r => { setModel(r.metadata); setSelected(r.metadata?.selected_model || '') }).catch(e => notify(e.message, true))
+  useEffect(() => { setModel(null); void load() }, [symbol, interval])
+  const busy = job?.status === 'running' || job?.status === 'queued'
+  async function train() {
+    try {
+      let j = await api<Job>('/models/train', 'POST', {symbol, interval, horizon, threshold}); setJob(j)
+      while (j.status === 'queued' || j.status === 'running') { await new Promise(resolve => setTimeout(resolve, 1500)); j = await api<Job>(`/jobs/${j.id}`); setJob(j) }
+      if (j.status === 'failed') throw new Error(j.error)
+      await load(); notify('Model training and held-out evaluation completed')
+    } catch (error) { notify((error as Error).message, true) }
+  }
+  const report = model?.models[selected]
+  return <><div className="page-intro"><div><span className="eyebrow">CALIBRATE BEFORE YOU TRUST</span><h1>Machine learning</h1><p>Three CPU models. Chronological evaluation. Measured evidence.</p></div><BrainCircuit size={32}/></div>
+    <Panel title="Train and compare" aside={<span className="badge">CPU · FIXED SEED 42</span>}><div className="form-grid"><label>Prediction horizon · completed candles<select value={horizon} onChange={e => setHorizon(Number(e.target.value))}>{[3, 5, 10].map(n => <option key={n}>{n}</option>)}</select></label><label>Neutral return threshold · fraction<input type="number" min="0.0001" max="0.2" step="0.001" value={threshold} onChange={e => setThreshold(Number(e.target.value))}/></label><label>Training dataset<input value={`${symbol} · ${interval} · all cached candles`} readOnly/></label></div><div className="form-actions"><p className="fineprint">Logistic Regression · Random Forest · XGBoost. Threshold is floored at estimated round-trip costs.</p><button className="primary" disabled={busy} onClick={train}><Play size={16}/>{busy ? 'Training & evaluating…' : 'Train models'}</button></div><p className="fineprint">Requires at least 600 usable labeled rows after the 200-bar warmup. Preprocessing fits training data only. Tuning, calibration and test windows are chronological and purged. Optional LSTM is not enabled.</p></Panel>
+    {job && <div className={`notice ${job.status === 'failed' ? 'error' : ''}`}>Training job · {job.status}{job.error ? ` · ${job.error}` : ''}</div>}
+    {!model || !report ? <Panel title="Model evaluation"><Empty>No trained model for {symbol} / {interval}. Download historical candles in the research lab, then train. Accuracy and probabilities remain unavailable until evaluation completes.</Empty></Panel> : <>
+      <Panel title="Active model" aside={<span className="badge green">CALIBRATED</span>}><div className="model-meta"><div><span>Selected by validation F1</span><strong>{title(model.selected_model)}</strong></div><div><span>Dataset</span><strong>{model.dataset_rows.toLocaleString()} labeled candles</strong></div><div><span>Version</span><strong className="mono">{model.version}</strong></div><div><span>Training labels observed through</span><strong>{date(model.trained_observed_until)}</strong></div></div><p className="fineprint">Sources: {model.data_sources?.join(', ') || 'See dataset provenance'}. Horizon {model.horizon} candles · neutral threshold {percent(model.threshold)}. Test data did not select the active model.</p></Panel>
+      <Panel title="Held-out test comparison"><div className="table-wrap"><table><thead><tr><th>Model</th><th>Accuracy</th><th>Precision</th><th>Recall</th><th>F1</th><th>Log loss</th><th>Brier</th><th>ECE</th></tr></thead><tbody>{Object.entries(model.models).map(([key, value]) => <tr key={key} className={selected === key ? 'selected-row' : ''} onClick={() => setSelected(key)}><td><button className="text-button" onClick={() => setSelected(key)}>{title(key)}{key === model.selected_model ? ' · active' : ''}</button></td>{['accuracy', 'precision', 'recall', 'f1'].map(k => <td key={k}>{percent(value.test[k as 'accuracy'])}</td>)}<td>{number(value.test.log_loss, 4)}</td><td>{number(value.test.brier, 4)}</td><td>{number(value.test.ece, 4)}</td></tr>)}</tbody></table></div></Panel>
+      <div className="two-columns"><Panel title={`${title(selected)} · confusion matrix`}><p className="fineprint">Rows: actual · columns: predicted · DOWN / NEUTRAL / UP</p><div className="matrix"><span/><span>DOWN</span><span>NEUTRAL</span><span>UP</span>{report.test.confusion_matrix.map((row, i) => <div className="matrix-row" key={i}><span>{['DOWN', 'NEUTRAL', 'UP'][i]}</span>{row.map((n, j) => <strong className={i === j ? 'diagonal' : ''} key={j}>{n}</strong>)}</div>)}</div></Panel>
+      <Panel title="Held-out permutation importance"><div className="importance">{Object.entries(report.feature_importance).sort((a, b) => b[1] - a[1]).slice(0, 10).map(([key, value]) => <div key={key}><span>{title(key)}</span><div><i style={{width: `${Math.min(100, Math.max(0, value) / Math.max(...Object.values(report.feature_importance), .001) * 100)}%`}}/></div><b>{number(value, 4)}</b></div>)}</div></Panel></div>
+      <Panel title="Purged expanding walk-forward evaluation"><div className="table-wrap"><table><thead><tr><th>Test window begins</th><th>Samples</th><th>Accuracy</th><th>Macro F1</th><th>Calibration ECE</th></tr></thead><tbody>{report.walk_forward.map((fold, i) => <tr key={i}>{fold.unavailable ? <td colSpan={5}>{fold.unavailable}</td> : <><td>{date(fold.test_start)}</td><td>{fold.samples}</td><td>{percent(fold.accuracy)}</td><td>{percent(fold.f1)}</td><td>{number(fold.ece, 4)}</td></>}</tr>)}</tbody></table></div></Panel>
+      <Panel title="Chronological data partitions"><div className="table-wrap"><table><thead><tr><th>Partition</th><th>Rows</th><th>First candle</th><th>Last candle</th></tr></thead><tbody>{Object.entries(model.partitions).map(([key, p]) => <tr key={key}><td>{title(key)}</td><td>{p.rows}</td><td>{date(p.first_time)}</td><td>{date(p.last_time)}</td></tr>)}</tbody></table></div></Panel>
+    </>}
+  </>
+}
